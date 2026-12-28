@@ -5,6 +5,9 @@
  * FormulaEngine.evaluate(formulaWithoutEquals, { rows, cols, getValue(row, col) })
  * returns a number or text, or an error code such as #DIV/0!.
  *
+ * FormulaEngine.formatOf(formulaWithoutEquals, { getFormat(row, col) }) says whether the answer
+ * is a date or a time, so that =A2+TIME(2,30,0) shows a time and not 0.4375. Null means neither.
+ *
  * FormulaEngine.shift(formula, rows, cols) moves the cell references for a formula that is
  * filled into another cell. Parts anchored with $ stay.
  */
@@ -224,6 +227,21 @@ window.FormulaEngine = (() => {
             const index = position(cellsOf(lookup), single(wanted));
             return index < values.length ? values[index] : fail('#REF!');
         }],
+        TODAY: [0, 0, () => Math.floor(CellValues.now())],
+        NOW: [0, 0, () => CellValues.now()],
+        DATE: [3, 3, (year, month, day) => CellValues.dateNumber(...[year, month, day].map(part => Math.trunc(toNumber(single(part)))))],
+        TIME: [3, 3, (hours, minutes, seconds) => {
+            const [h, m, s] = [hours, minutes, seconds].map(part => toNumber(single(part)));
+            const time = (h * 3600 + m * 60 + s) / 86400;
+            return time < 0 ? fail('#NUM!') : time;
+        }],
+        YEAR: [1, 1, (date) => CellValues.dateParts(toNumber(single(date))).year],
+        MONTH: [1, 1, (date) => CellValues.dateParts(toNumber(single(date))).month],
+        DAY: [1, 1, (date) => CellValues.dateParts(toNumber(single(date))).day],
+        HOUR: [1, 1, (time) => CellValues.timeParts(toNumber(single(time))).hour],
+        MINUTE: [1, 1, (time) => CellValues.timeParts(toNumber(single(time))).minute],
+        SECOND: [1, 1, (time) => CellValues.timeParts(toNumber(single(time))).second],
+
         MATCH: [2, 3, (wanted, lookup) => position(cellsOf(lookup), single(wanted)) + 1],
         INDEX: [2, 3, (table, row, column) => {
             const rows = rangeOf(table);
@@ -382,5 +400,84 @@ window.FormulaEngine = (() => {
             });
     }
 
-    return { evaluate, shift };
+    // -------- DATE OR TIME ANSWERS --------
+    const ANSWER_FORMATS = { TODAY: 'date', DATE: 'date', NOW: 'datetime', TIME: 'time' };
+    // These answer with one of their arguments; the number is the first argument that can be the answer
+    const PASS_ON = { MIN: 0, MAX: 0, AVERAGE: 0, SUM: 0, IF: 1 };
+    const isTime = (format) => format === 'time' || format === 'time12';
+
+    function combine(operator, left, right) {
+        if (operator === '-' && right && !(isTime(left) && isTime(right))) return isTime(right) && left ? 'datetime' : null;
+        if (left && right && isTime(left) !== isTime(right)) return 'datetime';
+        // The time between two times is 02:30:00, not 2:30 AM
+        if (operator === '-' && right) return 'time';
+        return left || right;
+    }
+
+    function formatOf(source, sheet) {
+        let tokens;
+        try {
+            tokens = tokenize(source);
+        } catch {
+            return null;
+        }
+        let index = 0;
+        const isOp = (...values) => tokens[index]?.type === 'op' && values.includes(tokens[index].value);
+
+        // Reads one part: a cell, a number, a bracket or a function call
+        function part() {
+            while (isOp('+', '-')) index++;
+            const token = tokens[index++];
+            if (!token) return null;
+            if (token.type === 'ref') {
+                if (isOp(':')) index += 2;
+                const format = sheet.getFormat(token.row, token.col);
+                return CellValues.isDateOrTime(format) ? format : null;
+            }
+            if (token.type === 'name' && isOp('(')) {
+                index++;
+                const args = list();
+                const name = token.value.toUpperCase();
+                if (Object.hasOwn(ANSWER_FORMATS, name)) return ANSWER_FORMATS[name];
+                return Object.hasOwn(PASS_ON, name) ? args.slice(PASS_ON[name]).find(Boolean) || null : null;
+            }
+            return token.value === '(' ? list()[0] : null;
+        }
+
+        // Multiplying, joining and comparing give a plain number or text
+        function product() {
+            let format = part();
+            while (isOp('*', '/', '^', '%')) {
+                if (tokens[index++].value !== '%') part();
+                format = null;
+            }
+            return format;
+        }
+
+        function expression() {
+            let format = product();
+            let plain = false;
+            while (index < tokens.length && !isOp(',', ')')) {
+                const operator = tokens[index++].value;
+                const right = product();
+                if (operator === '+' || operator === '-') format = combine(operator, format, right);
+                else plain = true;
+            }
+            return plain ? null : format;
+        }
+
+        function list() {
+            const formats = [];
+            while (index < tokens.length && !isOp(')')) {
+                formats.push(expression());
+                if (isOp(',')) index++;
+            }
+            index++;
+            return formats;
+        }
+
+        return expression();
+    }
+
+    return { evaluate, formatOf, shift };
 })();

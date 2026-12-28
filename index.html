@@ -6,6 +6,7 @@
     <title>GridQuest Pro: Kid-Friendly Excel Lab</title>
     <!-- SheetJS for XLSX Excel Support -->
     <script src="xlsx.full.min.js"></script>
+    <script src="cell-values.js"></script>
     <script src="formula-engine.js"></script>
     <!-- Chart.js for Professional Charts -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -1454,7 +1455,10 @@
                         <option value="number">Number (0.00)</option>
                         <option value="currency">Currency ($)</option>
                         <option value="percent">Percentage (%)</option>
-                        <option value="date">Date</option>
+                        <option value="date">Date (28/12/2026)</option>
+                        <option value="time">Time (14:30:00)</option>
+                        <option value="time12">Time (2:30 PM)</option>
+                        <option value="datetime">Date and time</option>
                         <option value="text">Text</option>
                     </select>
                 </div>
@@ -1591,9 +1595,13 @@
                         <option value="TODAY">TODAY</option>
                         <option value="NOW">NOW</option>
                         <option value="DATE">DATE</option>
+                        <option value="TIME">TIME</option>
                         <option value="YEAR">YEAR</option>
                         <option value="MONTH">MONTH</option>
                         <option value="DAY">DAY</option>
+                        <option value="HOUR">HOUR</option>
+                        <option value="MINUTE">MINUTE</option>
+                        <option value="SECOND">SECOND</option>
                     </select>
                 </div>
                 <div class="ribbon-group-label">Logical & Dates</div>
@@ -2332,6 +2340,7 @@
             function getDisplayValue(cell, refSelf) {
                 if (!cell) return '';
                 let val = cell.value;
+                const format = getCellFormat(refSelf.row, refSelf.col);
                 if (cell.raw && cell.raw.startsWith('=')) {
                     try {
                         val = evaluateFormula(cell.raw, refSelf);
@@ -2340,20 +2349,51 @@
                     }
                 }
                 if (cell.format === 'currency') {
-                    const num = parseFloat(val);
+                    const num = CellValues.toNumber(val);
                     if (!isNaN(num)) return '$' + num.toFixed(2);
                 }
                 if (cell.format === 'percent') {
-                    const num = parseFloat(val);
+                    const num = CellValues.toNumber(val);
                     if (!isNaN(num)) return (num * 100).toFixed(1) + '%';
                 }
-                if (cell.format === 'date') {
-                    if (val && !isNaN(Date.parse(val))) {
-                        const d = new Date(val);
-                        return d.toLocaleDateString();
-                    }
+                if (val !== '' && CellValues.isDateOrTime(format)) {
+                    const shown = CellValues.show(val, format);
+                    if (shown !== null) return shown;
                 }
                 return val !== undefined && val !== null ? String(val) : '';
+            }
+
+            // A formula with no format of its own shows a date or time when its answer is one
+            function getCellFormat(row, col, visited = new Set()) {
+                const cell = getCell(row, col);
+                if (!cell) return 'general';
+                const format = cell.format || 'general';
+                const key = `${row},${col}`;
+                if (format !== 'general' || !cell.raw || !cell.raw.startsWith('=') || visited.has(key)) return format;
+                visited.add(key);
+                const answer = FormulaEngine.formatOf(cell.raw.substring(1), {
+                    getFormat: (r, c) => getCellFormat(r, c, visited)
+                });
+                visited.delete(key);
+                return answer || format;
+            }
+
+            // Stores what was typed into a cell, and shows a typed date or time as one
+            function setCellText(cell, text, ref) {
+                cell.raw = text;
+                if (text.startsWith('=')) {
+                    cell.value = evaluateFormula(text, ref);
+                    return;
+                }
+                if (cell.format === 'text') {
+                    cell.value = text;
+                    return;
+                }
+                // In a cell set to a time format, 8 means 8 o'clock
+                const isHour = (cell.format === 'time' || cell.format === 'time12') && /^(1?\d|2[0-3])$/.test(text.trim());
+                const parsed = CellValues.parse(isHour ? text.trim() + ':00' : text);
+                cell.value = parsed.value;
+                if (parsed.format && (!cell.format || cell.format === 'general')) cell.format = parsed.format;
             }
 
             function getCellValueNumeric(row, col) {
@@ -2363,7 +2403,7 @@
                 if (cell.raw && cell.raw.startsWith('=')) {
                     val = evaluateFormula(cell.raw, { row, col });
                 }
-                const num = parseFloat(val);
+                const num = CellValues.toNumber(val);
                 return isNaN(num) ? 0 : num;
             }
 
@@ -2770,13 +2810,7 @@
                     }
                     pushUndo();
                     
-                    cell.raw = val;
-                    if (val.startsWith('=')) {
-                        cell.value = evaluateFormula(val, { row: r, col: c });
-                    } else {
-                        const num = parseFloat(val);
-                        cell.value = isNaN(num) ? val : num;
-                    }
+                    setCellText(cell, val, { row: r, col: c });
                     
                     input.remove();
                     render();
@@ -2980,7 +3014,7 @@
                     destCell.value = evaluateFormula(destCell.raw, { row: destR, col: destC });
                 } else {
                     const val = srcCell.value;
-                    const parsedNum = parseFloat(val);
+                    const parsedNum = CellValues.toNumber(val);
                     
                     // Smart progressions: Mon/Tue, Jan/Feb
                     if (typeof val === 'string') {
@@ -3017,8 +3051,10 @@
                     
                     if (!isNaN(parsedNum)) {
                         // Numeric sequence calculation
-                        destCell.value = parsedNum + stepMultiplier;
-                        destCell.raw = String(destCell.value);
+                        // Dates go up by a day and times by an hour
+                        const step = destCell.format === 'time' || destCell.format === 'time12' ? 1 / 24 : 1;
+                        destCell.value = parsedNum + stepMultiplier * step;
+                        destCell.raw = CellValues.show(destCell.value, destCell.format) ?? String(destCell.value);
                     } else {
                         // Standard copy
                         destCell.value = val;
@@ -3050,7 +3086,7 @@
                 }
 
                 const numericSeeds = values
-                    .map((v, index) => ({ value: parseFloat(v), row: startRow + index }))
+                    .map((v, index) => ({ value: CellValues.toNumber(v), row: startRow + index }))
                     .filter(seed => !isNaN(seed.value));
                 
                 if (numericSeeds.length >= 2) {
@@ -3065,7 +3101,8 @@
                             if (cell) {
                                 const newVal = numericSeeds[0].value + diff * (r - numericSeeds[0].row);
                                 cell.value = newVal;
-                                cell.raw = String(newVal);
+                                if (!cell.format || cell.format === 'general') cell.format = getCell(numericSeeds[0].row, col).format;
+                                cell.raw = CellValues.show(newVal, cell.format) ?? String(newVal);
                             }
                         }
                         render();
@@ -3499,8 +3536,8 @@
                 dataRows.sort((rowA, rowB) => {
                     const valA = String(rowA.cells[colIdx].value);
                     const valB = String(rowB.cells[colIdx].value);
-                    const numA = parseFloat(valA);
-                    const numB = parseFloat(valB);
+                    const numA = CellValues.toNumber(valA);
+                    const numB = CellValues.toNumber(valB);
                     
                     if (!isNaN(numA) && !isNaN(numB)) {
                         return asc ? numA - numB : numB - numA;
@@ -3764,7 +3801,7 @@
                     currentFindResults = [];
                     for (let r = 0; r < ROWS; r++) {
                         for (let c = 0; c < COLS; c++) {
-                            const val = String(state.cells[r][c].value);
+                            const val = getDisplayValue(state.cells[r][c], { row: r, col: c });
                             let matched = false;
                             
                             if (useRegex) {
@@ -3811,8 +3848,7 @@
                 
                 pushUndo();
                 const target = currentFindResults[currentFindIdx];
-                state.cells[target.r][target.c].value = replaceText;
-                state.cells[target.r][target.c].raw = replaceText;
+                setCellText(state.cells[target.r][target.c], replaceText, { row: target.r, col: target.c });
                 
                 // Remove from cache and adjust idx
                 currentFindResults.splice(currentFindIdx, 1);
@@ -3832,7 +3868,7 @@
                 let count = 0;
                 for (let r = 0; r < ROWS; r++) {
                     for (let c = 0; c < COLS; c++) {
-                        const val = String(state.cells[r][c].value);
+                        const val = getDisplayValue(state.cells[r][c], { row: r, col: c });
                         let matched = false;
                         if (useRegex) {
                             try {
@@ -3844,8 +3880,7 @@
                         }
                         
                         if (matched) {
-                            state.cells[r][c].value = replaceText;
-                            state.cells[r][c].raw = replaceText;
+                            setCellText(state.cells[r][c], replaceText, { row: r, col: c });
                             count++;
                         }
                     }
@@ -4174,7 +4209,7 @@
                         const val = getResolvedCellValue(r, c);
                         if (val !== '') {
                             count++;
-                            const num = parseFloat(val);
+                            const num = CellValues.toNumber(val);
                             if (!isNaN(num)) {
                                 numericCount++;
                                 sum += num;
@@ -4193,6 +4228,16 @@
             }
 
             // -------- SHEETJS INTERCHANGE STYLE MAPPING --------
+            const EXCEL_FORMATS = { date: 'dd/mm/yyyy', time: 'hh:mm:ss', time12: 'h:mm AM/PM', datetime: 'dd/mm/yyyy hh:mm:ss' };
+
+            function formatFromExcel(code) {
+                if (!code || !XLSX.SSF.is_date(code)) return 'general';
+                const hasDate = /[dy]/i.test(code);
+                const hasTime = /[hs]/i.test(code);
+                if (hasDate && hasTime) return 'datetime';
+                return hasDate ? 'date' : /am\/pm/i.test(code) ? 'time12' : 'time';
+            }
+
             window.saveSpreadsheetToXLSX = function() {
                 try {
                     const wb = XLSX.utils.book_new();
@@ -4227,6 +4272,8 @@
                                         cellObj.t = 's';
                                     }
                                 }
+                                const excelFormat = EXCEL_FORMATS[data.format];
+                                if (excelFormat && cellObj.t === 'n') cellObj.z = excelFormat;
                                 ws[ref] = cellObj;
                             }
                         }
@@ -4262,7 +4309,7 @@
                 reader.onload = function(evt) {
                     try {
                         const data = new Uint8Array(evt.target.result);
-                        const wb = XLSX.read(data, { type: 'array' });
+                        const wb = XLSX.read(data, { type: 'array', cellNF: true });
                         pushUndo();
                         
                         state.sheets = {};
@@ -4295,7 +4342,9 @@
                                             raw = cellObj.v !== undefined ? String(cellObj.v) : '';
                                             value = cellObj.v !== undefined ? cellObj.v : '';
                                         }
-                                        cells[r][c] = { value, raw, style: {}, format: 'general' };
+                                        const format = typeof value === 'number' ? formatFromExcel(cellObj.z) : 'general';
+                                        if (!cellObj.f) raw = CellValues.show(value, format) ?? raw;
+                                        cells[r][c] = { value, raw, style: {}, format };
                                     }
                                 }
                             }
@@ -4567,6 +4616,8 @@
                 if (!funcName) return;
                 const input = document.getElementById('formulaInput');
                 input.value = `=${funcName}()`;
+                const hint = { DATE: 'DATE(year, month, day)', TIME: 'TIME(hours, minutes, seconds)' }[funcName];
+                if (hint) setStatus(hint);
                 input.focus();
                 // Set cursor inside parenthesis
                 input.setSelectionRange(funcName.length + 2, funcName.length + 2);
@@ -4593,13 +4644,7 @@
                         const cell = getCell(active.row, active.col);
                         if (cell) {
                             pushUndo();
-                            cell.raw = val;
-                            if (val.startsWith('=')) {
-                                cell.value = evaluateFormula(val, active);
-                            } else {
-                                const num = parseFloat(val);
-                                cell.value = isNaN(num) ? val : num;
-                            }
+                            setCellText(cell, val, active);
                             render();
                             updateSmartView();
                             propagateCalculations();
