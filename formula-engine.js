@@ -10,6 +10,9 @@
  *
  * FormulaEngine.shift(formula, rows, cols) moves the cell references for a formula that is
  * filled into another cell. Parts anchored with $ stay.
+ *
+ * FormulaEngine.mapRanges(formula, move) rewrites every cell and range in a formula. move gets
+ * { startRow, endRow, startCol, endCol } and returns the new place, or null for a deleted one.
  */
 window.FormulaEngine = (() => {
     const ERRORS = ['#CYCLE!', '#DIV/0!', '#ERROR', '#N/A', '#NAME?', '#NUM!', '#REF!', '#VALUE!'];
@@ -400,6 +403,27 @@ window.FormulaEngine = (() => {
             });
     }
 
+    function mapRanges(formula, move) {
+        const cell = '(\\$?)([A-Z]{1,3})(\\$?)(\\d+)';
+        const pattern = new RegExp(`"(?:[^"]|"")*"|(?<![A-Z0-9_$.])${cell}(?::${cell})?(?![A-Z0-9_(])`, 'gi');
+        return formula.replace(pattern, (match, ...parts) => {
+            const [colFix, letters, rowFix, digits, colFix2, letters2, rowFix2, digits2] = parts;
+            if (letters === undefined) return match;
+            const isRange = letters2 !== undefined;
+            const [row, col] = [Number(digits) - 1, columnIndex(letters)];
+            const [row2, col2] = isRange ? [Number(digits2) - 1, columnIndex(letters2)] : [row, col];
+            const before = {
+                startRow: Math.min(row, row2), endRow: Math.max(row, row2),
+                startCol: Math.min(col, col2), endCol: Math.max(col, col2)
+            };
+            const after = move(before);
+            if (!after) return '#REF!';
+            if (Object.keys(before).every(key => before[key] === after[key])) return match;
+            const first = colFix + columnLetters(after.startCol) + rowFix + (after.startRow + 1);
+            return isRange ? first + ':' + colFix2 + columnLetters(after.endCol) + rowFix2 + (after.endRow + 1) : first;
+        });
+    }
+
     // -------- DATE OR TIME ANSWERS --------
     const ANSWER_FORMATS = { TODAY: 'date', DATE: 'date', NOW: 'datetime', TIME: 'time' };
     // These answer with one of their arguments; the number is the first argument that can be the answer
@@ -479,5 +503,5 @@ window.FormulaEngine = (() => {
         return expression();
     }
 
-    return { evaluate, formatOf, shift };
+    return { evaluate, formatOf, shift, mapRanges };
 })();

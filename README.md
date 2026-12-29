@@ -37,6 +37,7 @@ GridQuest transforms traditional, dry spreadsheet tables into an engaging learni
 *   **Text, Logic and Lookup**: `=A1&" "&B1`, `=CONCAT`, nested `=IF`, `=ROUND` (also to tens and hundreds), `=COUNTIF`, `=VLOOKUP` and more. The formula engine is in `formula-engine.js`; add a new function to its `FUNCTIONS` table.
 *   **Dates and Times**: type `28/12/2026` (day first), `2026-12-28`, `14:30` or `8 AM`, and calculate with them, e.g. `=A2+TIME(2,30,0)` or `=B2-A2`. `cell-values.js` reads and shows them.
 *   **Copy and Paste**: copied formulas follow their new place, and cells can be copied to and from Excel or Google Sheets.
+*   **Insert and Delete**: rows, columns or single cells, from the Home tab or the right-click menu. Formulas, merged cells and charts follow (`sheet-layout.js`).
 *   **Absolute References**: Supports cell anchors ($A$1) and toggle states (F4).
 *   **Bulletproof Undo/Redo**: Implements deep snapshot states for all actions (edits, sorting, structural column/row resizing, magic fill, autofill).
 *   **Selection Anchor**: Shift-click selection expansion and contraction works smoothly.

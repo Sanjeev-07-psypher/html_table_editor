@@ -9,6 +9,7 @@
     <script src="cell-values.js"></script>
     <script src="clipboard-text.js"></script>
     <script src="formula-engine.js"></script>
+    <script src="sheet-layout.js"></script>
     <!-- Chart.js for Professional Charts -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <!-- Modern Typography -->
@@ -1488,6 +1489,17 @@
             </div>
             <div class="ribbon-group">
                 <div class="ribbon-group-row">
+                    <button class="ribbon-btn" onclick="insertCells('down')">➕ Cells ↓</button>
+                    <button class="ribbon-btn" onclick="insertCells('right')">➕ Cells →</button>
+                </div>
+                <div class="ribbon-group-row">
+                    <button class="ribbon-btn" onclick="deleteCells('up')" style="color:#f44336;">❌ Cells ↑</button>
+                    <button class="ribbon-btn" onclick="deleteCells('left')" style="color:#f44336;">❌ Cells ←</button>
+                </div>
+                <div class="ribbon-group-label">Insert &amp; Delete Cells</div>
+            </div>
+            <div class="ribbon-group">
+                <div class="ribbon-group-row">
                     <button class="ribbon-btn" onclick="sortSelectedRange(true)">📶 Sort A-Z</button>
                     <button class="ribbon-btn" onclick="sortSelectedRange(false)">📶 Sort Z-A</button>
                 </div>
@@ -1767,6 +1779,11 @@
         <div class="item" onclick="deleteRow()">Delete Row</div>
         <div class="item" onclick="insertColLeft()">Insert Column Left</div>
         <div class="item" onclick="deleteCol()">Delete Column</div>
+        <div class="divider"></div>
+        <div class="item" onclick="insertCells('down')">Insert Cells, Shift Down</div>
+        <div class="item" onclick="insertCells('right')">Insert Cells, Shift Right</div>
+        <div class="item" onclick="deleteCells('up')">Delete Cells, Shift Up</div>
+        <div class="item" onclick="deleteCells('left')">Delete Cells, Shift Left</div>
         <div class="divider"></div>
         <div class="item" onclick="sortSelectedRange(true)">Sort Column A-Z</div>
         <div class="item" onclick="sortSelectedRange(false)">Sort Column Z-A</div>
@@ -2177,7 +2194,8 @@
                 if (!e.target.closest('.ribbon-color-picker-wrapper')) {
                     document.querySelectorAll('.color-palette-popover').forEach(p => p.classList.remove('open'));
                 }
-                if (!e.target.closest('.context-menu')) {
+                // A click on a menu item also closes the menu
+                if (!e.target.closest('.context-menu') || e.target.closest('#contextMenu .item')) {
                     const menu = document.getElementById('contextMenu');
                     if (menu) menu.style.display = 'none';
                 }
@@ -2569,6 +2587,7 @@
             let isMouseDown = false;
             function onCellMouseDown(e) {
                 if (e.target.closest('.validation-dropdown-arrow')) return;
+                if (e.button === 2) return; // the menu handler decides what a right click selects
                 // Let the browser place the text cursor inside the cell being edited
                 if (e.target.closest('.cell-input')) return;
                 if (finishCellEditing) finishCellEditing(true);
@@ -2887,7 +2906,9 @@
                         e.preventDefault();
                         const r = parseInt(cellEl.dataset.row, 10);
                         const c = parseInt(cellEl.dataset.col, 10);
-                        selectCell(r, c);
+                        if (finishCellEditing) finishCellEditing(true);
+                        // Keep a selected range, so the menu can act on all of it
+                        if (!isCellSelected(r, c) && !isCellInRange(r, c)) selectCell(r, c);
                         
                         const menu = document.getElementById('contextMenu');
                         menu.style.display = 'block';
@@ -3332,6 +3353,41 @@
                 }
                 return arr;
             }
+
+            // -------- INSERT & DELETE ROWS, COLUMNS AND CELLS --------
+            function changeLayout(change, done) {
+                pushUndo();
+                const message = SheetLayout.change(state.sheets[state.activeSheet], change);
+                if (message) {
+                    state.undoStack.pop();
+                    setStatus(message);
+                    return;
+                }
+                propagateCalculations();
+                render();
+                updateSmartView();
+                updateFormulaBar();
+                checkMissionProgress();
+                setStatus(done);
+            }
+
+            const selectedRows = () => ({ at: state.selection.startRow, count: state.selection.endRow - state.selection.startRow + 1 });
+            const selectedCols = () => ({ at: state.selection.startCol, count: state.selection.endCol - state.selection.startCol + 1 });
+
+            window.insertRowAbove = () => changeLayout({ axis: 'row', ...selectedRows() }, 'Inserted above');
+            window.deleteRow = () => changeLayout({ axis: 'row', ...selectedRows(), remove: true }, 'Deleted rows');
+            window.insertColLeft = () => changeLayout({ axis: 'col', ...selectedCols() }, 'Inserted on the left');
+            window.deleteCol = () => changeLayout({ axis: 'col', ...selectedCols(), remove: true }, 'Deleted columns');
+
+            // Only the cells beside or below the selection move
+            function shiftCells(axis, remove, done) {
+                const s = state.selection;
+                const band = axis === 'row' ? { from: s.startCol, to: s.endCol } : { from: s.startRow, to: s.endRow };
+                changeLayout({ axis, remove, ...(axis === 'row' ? selectedRows() : selectedCols()), ...band }, done);
+            }
+
+            window.insertCells = (direction) => shiftCells(direction === 'down' ? 'row' : 'col', false, 'Inserted cells');
+            window.deleteCells = (direction) => shiftCells(direction === 'up' ? 'row' : 'col', true, 'Deleted cells');
 
             window.clearSelectedRangeData = function() {
                 pushUndo();
