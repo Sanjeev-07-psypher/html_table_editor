@@ -7,6 +7,7 @@
     <!-- SheetJS for XLSX Excel Support -->
     <script src="xlsx.full.min.js"></script>
     <script src="cell-values.js"></script>
+    <script src="clipboard-text.js"></script>
     <script src="formula-engine.js"></script>
     <!-- Chart.js for Professional Charts -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -1358,7 +1359,7 @@
         <div class="ribbon-content" id="tab-home">
             <div class="ribbon-group">
                 <div class="ribbon-group-row">
-                    <button class="ribbon-btn" onclick="copySelection()">✂️ Copy</button>
+                    <button class="ribbon-btn" onclick="copySelection()">📄 Copy</button>
                     <button class="ribbon-btn" onclick="cutSelection()">✂️ Cut</button>
                     <button class="ribbon-btn" onclick="pasteClipboard()">📋 Paste</button>
                 </div>
@@ -3176,14 +3177,11 @@
                     }
                 }
 
-                // Keyboard Ctrl hotkeys
+                // Keyboard Ctrl hotkeys. The browser turns Ctrl+C, X and V into the copy, cut and paste events below.
                 if (e.ctrlKey || e.metaKey) {
                     const ctrl = true;
                     if (e.key === 'z') { e.preventDefault(); undo(); }
                     else if (e.key === 'y') { e.preventDefault(); redo(); }
-                    else if (e.key === 'c') { e.preventDefault(); copySelection(); }
-                    else if (e.key === 'x') { e.preventDefault(); cutSelection(); }
-                    else if (e.key === 'v') { e.preventDefault(); pasteClipboard(); }
                     else if (e.key === 'b') { e.preventDefault(); applyStyle({ bold: !getCurrentStyle('bold') }); }
                     else if (e.key === 'i') { e.preventDefault(); applyStyle({ italic: !getCurrentStyle('italic') }); }
                     else if (e.key === 'u') { e.preventDefault(); applyStyle({ underline: !getCurrentStyle('underline') }); }
@@ -3193,65 +3191,131 @@
             }
 
             // -------- CLIPBOARD ACTIONS --------
-            window.copySelection = function() {
+            // Cells are copied twice: with formulas and styles for this workbook, and as
+            // tab-separated text on the computer's clipboard for Excel and other apps.
+            const isGridEvent = (e) => !state.isEditing && !(e.target instanceof Element && e.target.closest('input, textarea, select'));
+
+            function rememberSelection(cut) {
+                const s = state.selection;
+                const rows = [];
+                for (let r = s.startRow; r <= s.endRow; r++) {
+                    const row = [];
+                    for (let c = s.startCol; c <= s.endCol; c++) row.push(getDisplayValue(getCell(r, c), { row: r, col: c }));
+                    rows.push(row);
+                }
                 state.clipboard = {
                     data: getSelectionCellsData(),
-                    cut: false
+                    text: ClipboardText.write(rows),
+                    cut,
+                    sheet: state.activeSheet,
+                    row: s.startRow,
+                    col: s.startCol
                 };
-                setStatus('Copied cells range');
+                setStatus(cut ? 'Cut cells range' : 'Copied cells range');
+            }
+
+            for (const type of ['copy', 'cut']) {
+                document.addEventListener(type, (e) => {
+                    if (!isGridEvent(e)) return;
+                    rememberSelection(type === 'cut');
+                    e.clipboardData.setData('text/plain', state.clipboard.text);
+                    e.preventDefault();
+                });
+            }
+
+            document.addEventListener('paste', (e) => {
+                if (!isGridEvent(e)) return;
+                e.preventDefault();
+                pasteText(e.clipboardData.getData('text/plain'));
+            });
+
+            // The buttons and the menu ask the browser to copy, which sends the events above
+            window.copySelection = function() {
+                document.activeElement?.blur();
+                if (!document.execCommand('copy')) rememberSelection(false);
             };
 
             window.cutSelection = function() {
-                state.clipboard = {
-                    data: getSelectionCellsData(),
-                    cut: true
-                };
-                setStatus('Cut cells range');
+                document.activeElement?.blur();
+                if (!document.execCommand('cut')) rememberSelection(true);
             };
 
-            window.pasteClipboard = function() {
-                if (!state.clipboard) return;
+            window.pasteClipboard = async function() {
+                let text;
+                try {
+                    text = await navigator.clipboard.readText();
+                } catch {
+                    // The browser did not allow reading the clipboard, so paste what was copied here
+                    if (!state.clipboard) {
+                        setStatus('Press Ctrl+V to paste');
+                        return;
+                    }
+                    text = state.clipboard.text;
+                }
+                pasteText(text);
+            };
+
+            function pasteText(text) {
+                const copied = state.clipboard;
+                if (copied && ClipboardText.same(copied.text, text)) pasteCells(copied);
+                else if (text) pasteRows(ClipboardText.read(text));
+            }
+
+            // Calls put(cell, row, column) for each cell that is pasted over
+            function pasteInto(height, width, put) {
+                const s = state.selection;
                 pushUndo();
-                const active = state.activeCell;
-                const data = state.clipboard.data;
-                
-                for (let r = 0; r < data.length; r++) {
-                    const destR = active.row + r;
-                    if (destR >= ROWS) break;
-                    for (let c = 0; c < data[r].length; c++) {
-                        const destC = active.col + c;
-                        if (destC >= COLS) break;
-                        
-                        const src = data[r][c];
-                        const dest = state.cells[destR][destC];
-                        if (src && dest) {
-                            dest.value = src.value;
-                            dest.raw = src.raw;
-                            dest.style = JSON.parse(JSON.stringify(src.style || {}));
-                            dest.format = src.format || 'general';
-                            
-                            // If cut, clear source cell
-                            if (state.clipboard.cut) {
-                                const srcR = state.selection.startRow + r;
-                                const srcC = state.selection.startCol + c;
-                                const srcCell = getCell(srcR, srcC);
-                                if (srcCell) {
-                                    srcCell.value = '';
-                                    srcCell.raw = '';
-                                    srcCell.style = {};
-                                }
-                            }
-                        }
+                // One copied cell fills the whole selection
+                const fill = height === 1 && width === 1;
+                const lastRow = fill ? s.endRow : s.startRow + height - 1;
+                const lastCol = fill ? s.endCol : s.startCol + width - 1;
+                for (let r = s.startRow; r <= Math.min(lastRow, ROWS - 1); r++) {
+                    for (let c = s.startCol; c <= Math.min(lastCol, COLS - 1); c++) {
+                        put(state.cells[r][c], fill ? 0 : r - s.startRow, fill ? 0 : c - s.startCol, { row: r, col: c });
                     }
                 }
-                
-                if (state.clipboard.cut) {
-                    state.clipboard = null; // Reset cut buffer
-                }
+                propagateCalculations();
                 render();
                 updateSmartView();
+                updateFormulaBar();
                 checkMissionProgress();
-            };
+                setStatus(lastRow >= ROWS || lastCol >= COLS ? 'Pasted. Some cells did not fit on the sheet.' : 'Pasted cells range');
+            }
+
+            function pasteCells({ data, cut, sheet, row, col }) {
+                // Undo keeps the state from before the cells were cleared, so clear them inside pasteInto
+                let cleared = !cut;
+                pasteInto(data.length, data[0].length, (dest, r, c, at) => {
+                    if (!cleared) {
+                        clearCutCells(state.sheets[sheet], data, row, col);
+                        cleared = true;
+                    }
+                    const src = data[r][c];
+                    if (!src) return;
+                    dest.raw = src.raw;
+                    dest.value = src.value;
+                    dest.style = JSON.parse(JSON.stringify(src.style || {}));
+                    dest.format = src.format || 'general';
+                    // A copied formula follows its new place; a moved one keeps its references
+                    if (!cut && String(src.raw).startsWith('=')) {
+                        dest.raw = FormulaEngine.shift(src.raw, at.row - (row + r), at.col - (col + c));
+                    }
+                });
+                if (cut) state.clipboard = null;
+            }
+
+            function clearCutCells(sheetData, data, row, col) {
+                if (!sheetData) return;
+                data.forEach((cells, r) => cells.forEach((_, c) => {
+                    const cell = sheetData.cells[row + r]?.[col + c];
+                    if (cell) Object.assign(cell, { value: '', raw: '', style: {}, format: 'general' });
+                }));
+            }
+
+            function pasteRows(rows) {
+                const width = Math.max(...rows.map(row => row.length));
+                pasteInto(rows.length, width, (dest, r, c, at) => setCellText(dest, rows[r][c] ?? '', at));
+            }
 
             function getSelectionCellsData() {
                 const s = state.selection;
